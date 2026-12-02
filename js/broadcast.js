@@ -56,19 +56,6 @@ const broadcastState = {
   rafId: null,
   lastFrameTs: 0,
   lastVisualRenderTs: 0,
-
-  // Ekran yakalama ile MP4 video kaydı durumu
-  recording: {
-    isRecording: false,
-    isFinalizing: false,
-    stream: null,
-    recorder: null,
-    chunks: [],
-    mimeType: '',
-    startedAtMs: 0,
-    timerInterval: null,
-    autoStopTimer: null,
-  },
 };
 
 function bcClamp(v, min, max) {
@@ -424,9 +411,6 @@ function switchMainTab(targetTab) {
   if (typeof hideMapTooltip === 'function') hideMapTooltip();
 
   if (tab === 'studio') {
-    if (broadcastState.recording?.isRecording) {
-      stopBroadcastRecording();
-    }
     if (broadcastState.isPlaying) {
       pauseBroadcastPlayback();
     }
@@ -1252,10 +1236,6 @@ function dismissPendingStudioSync() {
 
 function resumeBroadcastPlayback() {
   if (!broadcastState.hasStarted) return;
-  if (broadcastState.recording?.autoStopTimer) {
-    clearTimeout(broadcastState.recording.autoStopTimer);
-    broadcastState.recording.autoStopTimer = null;
-  }
   if (broadcastState.progress >= 1) {
     broadcastState.elapsedSec = 0;
     broadcastState.progress = 0;
@@ -1284,10 +1264,6 @@ function scrubBroadcastToProgress(newProgress, pauseFirst = true) {
     pauseBroadcastPlayback();
   }
   const u = bcClamp(Number(newProgress) || 0, 0, 1);
-  if (u < 1 && broadcastState.recording?.autoStopTimer) {
-    clearTimeout(broadcastState.recording.autoStopTimer);
-    broadcastState.recording.autoStopTimer = null;
-  }
   broadcastState.progress = u;
   broadcastState.elapsedSec = u * broadcastState.durationSec;
   broadcastState.currentFrame = evaluateBroadcastFrame(u);
@@ -1315,13 +1291,6 @@ function broadcastAnimationTick(nowTs) {
     broadcastState.currentFrame = evaluateBroadcastFrame(1);
     renderBroadcastFrame(broadcastState.currentFrame);
     updatePlaybackControlsUI();
-    if (broadcastState.recording?.isRecording && !broadcastState.recording.autoStopTimer) {
-      broadcastState.recording.autoStopTimer = setTimeout(() => {
-        if (broadcastState.recording?.isRecording) {
-          stopBroadcastRecording();
-        }
-      }, 1200);
-    }
     return;
   }
 
@@ -1581,281 +1550,6 @@ function exportBroadcastStreamJson() {
 
   if (typeof showToast === 'function') {
     showToast('Seçim gecesi yayın verileri JSON dosyası olarak indirildi.');
-  }
-}
-
-function pickBroadcastRecorderMimeType() {
-  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return '';
-  }
-  const candidates = [
-    'video/mp4;codecs=avc1.42E01E',
-    'video/mp4;codecs=avc1.4D401E',
-    'video/mp4;codecs=avc1',
-    'video/mp4;codecs=h264',
-    'video/mp4',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
-  for (const mime of candidates) {
-    if (MediaRecorder.isTypeSupported(mime)) return mime;
-  }
-  return '';
-}
-
-function updateBroadcastRecordButtonUI() {
-  const btn = document.getElementById('bcRecordVideoBtn');
-  if (!btn) return;
-  const rec = broadcastState.recording;
-
-  if (rec.isFinalizing) {
-    btn.disabled = true;
-    btn.className = 'px-3 py-2 rounded-xl bg-amber-500 text-slate-950 border border-amber-300 text-xs font-extrabold transition shadow-sm inline-flex items-center gap-1.5 opacity-90 cursor-wait';
-    btn.innerHTML = `<span>⏳</span><span>Kaydediliyor...</span>`;
-    return;
-  }
-
-  btn.disabled = false;
-  if (rec.isRecording) {
-    const recSec = Math.max(0, (Date.now() - rec.startedAtMs) / 1000);
-    btn.className = 'px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white border border-rose-400 text-xs font-extrabold transition shadow-sm inline-flex items-center gap-1.5 cursor-pointer tabular-nums';
-    btn.innerHTML = `<span class="w-2 h-2 rounded-full bg-white animate-ping"></span><span>Kaydı Bitir · ${bcFormatClock(recSec)}</span>`;
-  } else {
-    btn.className = 'px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400/60 text-xs font-extrabold transition shadow-sm inline-flex items-center gap-1.5 cursor-pointer';
-    btn.innerHTML = `<span>🎥</span><span>MP4 Kaydet</span>`;
-  }
-}
-
-function clearBroadcastRecordingTimers() {
-  const rec = broadcastState.recording;
-  if (rec.timerInterval) {
-    clearInterval(rec.timerInterval);
-    rec.timerInterval = null;
-  }
-  if (rec.autoStopTimer) {
-    clearTimeout(rec.autoStopTimer);
-    rec.autoStopTimer = null;
-  }
-}
-
-function cleanupBroadcastRecordingStream() {
-  const rec = broadcastState.recording;
-  clearBroadcastRecordingTimers();
-  if (rec.stream) {
-    try {
-      rec.stream.getTracks().forEach((track) => track.stop());
-    } catch (_) {}
-  }
-  rec.stream = null;
-  rec.recorder = null;
-  rec.chunks = [];
-  rec.isRecording = false;
-  rec.isFinalizing = false;
-  updateBroadcastRecordButtonUI();
-}
-
-function stopBroadcastRecording() {
-  const rec = broadcastState.recording;
-  if (!rec.isRecording && !rec.recorder) return;
-
-  if (rec.autoStopTimer) {
-    clearTimeout(rec.autoStopTimer);
-    rec.autoStopTimer = null;
-  }
-  if (rec.timerInterval) {
-    clearInterval(rec.timerInterval);
-    rec.timerInterval = null;
-  }
-
-  if (rec.recorder && rec.recorder.state !== 'inactive') {
-    rec.isRecording = false;
-    rec.isFinalizing = true;
-    updateBroadcastRecordButtonUI();
-    try {
-      rec.recorder.stop();
-    } catch (err) {
-      console.error('Kayıt durdurma hatası:', err);
-      cleanupBroadcastRecordingStream();
-    }
-  } else {
-    cleanupBroadcastRecordingStream();
-  }
-}
-
-async function startBroadcastRecording() {
-  const rec = broadcastState.recording;
-  if (rec.isRecording || rec.isFinalizing) return;
-
-  if (!broadcastState.hasStarted) {
-    if (typeof showToast === 'function') {
-      showToast('Kayıt için önce Canlı Yayını Başlat düğmesine basın.');
-    }
-    return;
-  }
-
-  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function' || typeof MediaRecorder === 'undefined') {
-    if (typeof showToast === 'function') {
-      showToast('Tarayıcınız ekran yakalama ile video kaydını desteklemiyor.');
-    }
-    return;
-  }
-
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        frameRate: { ideal: 30, max: 60 },
-      },
-      audio: false,
-      preferCurrentTab: true,
-    });
-  } catch (err) {
-    if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
-      if (typeof showToast === 'function') {
-        showToast('Ekran yakalama izni iptal edildi veya tarayıcı/iframe tarafından engellendi.');
-      }
-    } else {
-      console.error('Ekran yakalama hatası:', err);
-      if (typeof showToast === 'function') {
-        showToast('Ekran yakalama başlatılamadı: ' + (err?.message || 'Bilinmeyen hata'));
-      }
-    }
-    return;
-  }
-
-  const videoTrack = stream.getVideoTracks()[0];
-  if (!videoTrack) {
-    stream.getTracks().forEach((t) => t.stop());
-    if (typeof showToast === 'function') showToast('Video akışı alınamadı.');
-    return;
-  }
-
-  // Geçerli sekme seçildiyse yalnızca Canlı Yayın alanına kırpmayı dene (destekleyen tarayıcılarda)
-  if (typeof videoTrack.cropTo === 'function' && typeof window.CropTarget?.fromElement === 'function') {
-    try {
-      const arenaEl = document.getElementById('broadcastLiveArena');
-      if (arenaEl) {
-        const cropTarget = await window.CropTarget.fromElement(arenaEl);
-        await videoTrack.cropTo(cropTarget);
-      }
-    } catch (_) {
-      // Başka pencere/ekran seçildiğinde tam yakalama ile devam edilir
-    }
-  }
-
-  const mimeType = pickBroadcastRecorderMimeType();
-  let recorder;
-  try {
-    recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4500000 })
-      : new MediaRecorder(stream);
-  } catch (_) {
-    try {
-      recorder = new MediaRecorder(stream);
-    } catch (err2) {
-      stream.getTracks().forEach((t) => t.stop());
-      if (typeof showToast === 'function') {
-        showToast('Video kaydedici başlatılamadı: ' + (err2?.message || err2));
-      }
-      return;
-    }
-  }
-
-  rec.stream = stream;
-  rec.recorder = recorder;
-  rec.chunks = [];
-  rec.mimeType = recorder.mimeType || mimeType || 'video/mp4';
-  rec.isRecording = true;
-  rec.isFinalizing = false;
-  rec.startedAtMs = Date.now();
-
-  videoTrack.onended = () => {
-    if (rec.isRecording || (rec.recorder && rec.recorder.state !== 'inactive')) {
-      stopBroadcastRecording();
-    }
-  };
-
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) {
-      rec.chunks.push(e.data);
-    }
-  };
-
-  recorder.onerror = (e) => {
-    console.error('MediaRecorder hatası:', e);
-    cleanupBroadcastRecordingStream();
-    if (typeof showToast === 'function') {
-      showToast('Video kaydı sırasında bir hata oluştu.');
-    }
-  };
-
-  recorder.onstop = () => {
-    const chunks = rec.chunks.slice();
-    const actualMime = (recorder.mimeType || rec.mimeType || 'video/mp4').toLowerCase();
-    const isWebm = actualMime.includes('webm') && !actualMime.includes('mp4');
-    cleanupBroadcastRecordingStream();
-
-    if (chunks.length === 0) {
-      if (typeof showToast === 'function') {
-        showToast('Kaydedilecek video verisi oluşmadı.');
-      }
-      return;
-    }
-
-    const blob = new Blob(chunks, { type: actualMime || 'video/mp4' });
-    const now = new Date();
-    const stamp = [
-      now.getFullYear(),
-      String(now.getMonth() + 1).padStart(2, '0'),
-      String(now.getDate()).padStart(2, '0'),
-      '-',
-      String(now.getHours()).padStart(2, '0'),
-      String(now.getMinutes()).padStart(2, '0'),
-      String(now.getSeconds()).padStart(2, '0'),
-    ].join('');
-    const ext = isWebm ? 'webm' : 'mp4';
-
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `secim-gecesi-yayin-${stamp}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-    if (typeof showToast === 'function') {
-      showToast(
-        isWebm
-          ? 'Tarayıcınız doğrudan MP4 kaydını desteklemediği için video WebM olarak indirildi.'
-          : 'Seçim gecesi yayını MP4 video olarak indirildi.'
-      );
-    }
-  };
-
-  recorder.start(250);
-  rec.timerInterval = setInterval(updateBroadcastRecordButtonUI, 250);
-  updateBroadcastRecordButtonUI();
-
-  // Kayıt başlarken yayın tamamlanmışsa başa sarıp otomatik oynat, duraklatılmışsa devam ettir
-  if (!broadcastState.isPlaying) {
-    if (broadcastState.progress >= 1) {
-      scrubBroadcastToProgress(0, false);
-    }
-    resumeBroadcastPlayback();
-  }
-
-  if (typeof showToast === 'function') {
-    showToast('Ekran kaydı başladı. Yayın %100 tamamlandığında veya durdurduğunuzda indirilecektir.');
-  }
-}
-
-function toggleBroadcastRecording() {
-  if (broadcastState.recording?.isRecording) {
-    stopBroadcastRecording();
-  } else {
-    startBroadcastRecording();
   }
 }
 
@@ -2912,18 +2606,12 @@ function initBroadcastModule() {
   const startBtn = document.getElementById('broadcastStartBtn');
   if (startBtn) startBtn.addEventListener('click', startNewBroadcast);
 
-  const recordVideoBtn = document.getElementById('bcRecordVideoBtn');
-  if (recordVideoBtn) recordVideoBtn.addEventListener('click', toggleBroadcastRecording);
-
   const exportJsonBtn = document.getElementById('bcExportJsonBtn');
   if (exportJsonBtn) exportJsonBtn.addEventListener('click', exportBroadcastStreamJson);
 
   const openSetupBtn = document.getElementById('broadcastOpenSetupBtn');
   if (openSetupBtn) {
     openSetupBtn.addEventListener('click', () => {
-      if (broadcastState.recording?.isRecording) {
-        stopBroadcastRecording();
-      }
       pauseBroadcastPlayback();
       broadcastState.setupOpen = true;
       syncSetupButtonsUI();
